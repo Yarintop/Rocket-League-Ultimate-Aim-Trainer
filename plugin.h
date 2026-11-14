@@ -15,7 +15,7 @@ enum class CocoDeliveryMode { VerticalDrop = 0, AerialToCar, RollToCar };
 class CustomAimTrainer : public BakkesMod::Plugin::BakkesModPlugin, public SettingsWindowBase
 {
 public:
-    bool pluginEnabled = true;
+    bool pluginEnabled = false;
 
     // Target Selection
     TargetSurface targetSurface = TargetSurface::GoalNet;
@@ -104,7 +104,7 @@ public:
     bool isCocoScenario = false;
 
     // Runtime Flags
-    bool waitingForPlayerInput = true;
+    bool waitingForPlayerInput = false;
     bool playerHasTouchedBall = false;
     bool shotActive = false;
     bool hasLeftGroundAfterHit = false;

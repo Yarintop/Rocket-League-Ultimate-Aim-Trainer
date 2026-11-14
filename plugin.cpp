@@ -3,7 +3,7 @@
 #include "IMGUI/imgui.h"
 #include "imgui/imgui_rangeslider.h"
 
-BAKKESMOD_PLUGIN(CustomAimTrainer, "Yarin's Ultimate Aim Trainer", "1.0", PLUGINTYPE_FREEPLAY)
+BAKKESMOD_PLUGIN(CustomAimTrainer, "Yarin's Ultimate Aim Trainer", "1.1", PLUGINTYPE_FREEPLAY)
 
 std::shared_ptr<CVarManagerWrapper> _globalCvarManager;
 
@@ -16,7 +16,7 @@ void CustomAimTrainer::SetImGuiContext(uintptr_t ctx) {
 }
 
 void CustomAimTrainer::RegisterPersistentCvars() {
-    cvarManager->registerCvar("cat_enabled", "1", "Enable Custom Aim Trainer", true, true, 0, true, 1);
+    cvarManager->registerCvar("cat_enabled", "0", "Enable Custom Aim Trainer", true, true, 0, true, 1);
     cvarManager->registerCvar("cat_surface", "0", "Target Surface", true, true, 0, true, 3);
     cvarManager->registerCvar("cat_snap", "0", "Target Snap Mode", true, true, 0, true, 4);
 
@@ -234,7 +234,7 @@ void CustomAimTrainer::SaveSettingsToCvars() {
 }
 
 void CustomAimTrainer::ResetToDefaults() {
-    pluginEnabled = true;
+    pluginEnabled = false;
     targetSurface = TargetSurface::GoalNet;
     snapMode = TargetSnap::None;
 
@@ -318,6 +318,12 @@ void CustomAimTrainer::onLoad() {
     cvarManager->registerNotifier("aim_toggle_plugin", [this](std::vector<std::string> args) {
         pluginEnabled = !pluginEnabled;
         if (auto c = cvarManager->getCvar("cat_enabled")) c.setValue(pluginEnabled);
+        if (!pluginEnabled) {
+            shotActive = false;
+            waitingForPlayerInput = false;
+        } else {
+            requestImmediateReset = true;
+        }
     }, "Toggles Custom Aim Trainer on/off", PERMISSION_ALL);
 
     cvarManager->registerNotifier("aim_toggle_lock", [this](std::vector<std::string> args) {
@@ -325,7 +331,7 @@ void CustomAimTrainer::onLoad() {
     }, "Locks or unlocks repeating current shot", PERMISSION_ALL);
 
     cvarManager->registerNotifier("aim_instant_reset", [this](std::vector<std::string> args) {
-        if (resetDebounceTicks <= 0) {
+        if (pluginEnabled && resetDebounceTicks <= 0) {
             requestImmediateReset = true;
         }
     }, "Resets the shot", PERMISSION_ALL);
@@ -343,19 +349,19 @@ void CustomAimTrainer::onLoad() {
     });
 
     gameWrapper->HookEvent("Function TAGame.Ball_TA.OnCarTouch", [this](std::string eventName) {
-        if (!pluginEnabled) return;
+        if (!pluginEnabled || !gameWrapper->IsInFreeplay()) return;
         playerHasTouchedBall = true;
     });
 
     gameWrapper->HookEventPost("Function TAGame.GameEvent_Soccar_TA.ResetBalls", [this](std::string eventName) {
-        if (!pluginEnabled) return;
+        if (!pluginEnabled || !gameWrapper->IsInFreeplay()) return;
         if (resetDebounceTicks <= 0) {
             requestImmediateReset = true;
         }
     });
 
     gameWrapper->HookEventPost("Function TAGame.GameEvent_TA.ResetPickups", [this](std::string eventName) {
-        if (!pluginEnabled) return;
+        if (!pluginEnabled || !gameWrapper->IsInFreeplay()) return;
         if (resetDebounceTicks <= 0) {
             requestImmediateReset = true;
         }
@@ -603,7 +609,7 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
     }
 
     // =========================================================================
-    // 3. EXACT BALLISTIC SOLVER LAMBDA (Solves Exact V0 for Speed S and Gravity)
+    // 3. EXACT BALLISTIC SOLVER LAMBDA
     // =========================================================================
     auto SolveExactBallistics = [&](const Vector& start, const Vector& target, float speedUU, Vector& outVel, float& outTime) -> bool {
         const float g = -650.0f;
@@ -637,7 +643,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
         return true;
     };
 
-    // How far forward a car drives on the ground in `t` seconds
     auto CalcCarReachableDist = [](float t) -> float {
         float activeTime = t - 0.18f;
         if (activeTime <= 0.0f) return 90.0f;
@@ -653,7 +658,7 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
     };
 
     // =========================================================================
-    // 4. CATEGORY SELECTION & COUPLED KINEMATIC PLACEMENT
+    // 4. CATEGORY SELECTION & KINEMATIC PLACEMENT
     // =========================================================================
     std::vector<int> validCategories;
     if (enableRedirects) validCategories.push_back(0);
@@ -669,7 +674,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
     std::uniform_int_distribution<size_t> catPick(0, validCategories.size() - 1);
     int chosenCategory = validCategories[catPick(rng)];
 
-    // True flight time for the ball to cover `sampledBallDist` at `desiredSpeedUU`
     float estBallTime = sampledBallDist / desiredSpeedUU;
     if (estBallTime < 0.48f) estBallTime = 0.48f;
     if (estBallTime > 2.20f) estBallTime = 2.20f;
@@ -680,7 +684,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
         naturalCarDrive = maxDriveToGoal;
     }
 
-    // Realistic vertical fast-aerial climb rate (~580 UU/s after 0.25s jump/pitch setup)
     float maxReachableZ = 93.0f + std::max(0.0f, estBallTime - 0.25f) * 580.0f;
     if (maxReachableZ > 950.0f) maxReachableZ = 950.0f;
 
@@ -688,9 +691,7 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
     Vector spawnPos;
 
     if (chosenCategory == 0) {
-        // --- 0: REDIRECT (Ball passes from behind/over your shoulder into your forward lane) ---
         float strikeZ = std::min(sampledBallHeight * 0.65f + 90.0f, maxReachableZ);
-        // When jumping for an aerial redirect, forward ground acceleration is reduced
         float aerialFactor = (strikeZ - 93.0f) / 850.0f;
         float redirectDrive = naturalCarDrive * (1.0f - 0.40f * std::min(1.0f, aerialFactor));
         if (redirectDrive < 180.0f) redirectDrive = 180.0f;
@@ -703,7 +704,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                                 carY + fwdDir.Y * redirectDrive + rightDir.Y * latOff,
                                 strikeZ);
 
-        // Spawn behind the intercept point by exact `sampledBallDist` at a clean passing angle (18 to 32 deg)
         std::uniform_real_distribution<float> angleSpread(0.32f, 0.56f);
         float ang = angleSpread(rng) * sideSign;
         Vector dirFromIntercept = Vector(-fwdDir.X * std::cos(ang) + rightDir.X * std::sin(ang),
@@ -715,7 +715,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                           sampledBallHeight);
     }
     else if (chosenCategory == 1) {
-        // --- 1: CROSSFIELD PASS (Sweeps from the flank directly into your driving lane) ---
         float strikeZ = std::min(sampledBallHeight * 0.55f + 70.0f, maxReachableZ);
         float aerialFactor = (strikeZ - 93.0f) / 850.0f;
         float crossDrive = naturalCarDrive * (1.0f - 0.30f * std::min(1.0f, aerialFactor));
@@ -736,7 +735,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                           sampledBallHeight);
     }
     else if (chosenCategory == 2) {
-        // --- 2: CLEARING POP (Originates downfield and arcs back/across into your path) ---
         float strikeZ = std::min(sampledBallHeight * 0.70f + 90.0f, maxReachableZ);
         float aerialFactor = (strikeZ - 93.0f) / 850.0f;
         float popDrive = naturalCarDrive * (1.0f - 0.35f * std::min(1.0f, aerialFactor));
@@ -756,7 +754,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                           sampledBallHeight);
     }
     else if (chosenCategory == 3) {
-        // --- 3: BACKBOARD REBOUND READ (Fires at backboard above crossbar, bounces out to car) ---
         std::uniform_real_distribution<float> wallXOffset(-450.0f, 450.0f);
         std::uniform_real_distribution<float> wallZOffset(820.0f, 1250.0f);
         interceptPoint = Vector(wallXOffset(rng), targetGoalY, wallZOffset(rng));
@@ -767,7 +764,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                           sampledBallHeight);
     }
     else if (chosenCategory == 4) {
-        // --- 4: CATCH & GROUND DRIBBLE (Ball arcs into a low catchable point ahead of car) ---
         interceptPoint = Vector(carX + fwdDir.X * naturalCarDrive,
                                 carY + fwdDir.Y * naturalCarDrive,
                                 95.0f);
@@ -783,7 +779,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                           sampledBallHeight);
     }
     else if (chosenCategory == 5) {
-        // --- 5: ROLLING FIRST-TOUCH STRIKE (Flat ground pass rolling into your lane) ---
         interceptPoint = Vector(carX + fwdDir.X * naturalCarDrive,
                                 carY + fwdDir.Y * naturalCarDrive,
                                 93.0f);
@@ -800,13 +795,10 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                           93.0f);
     }
     else {
-        // --- 6: LOFTED HIGH AERIAL (Playable high aerial coupled to car climb + pitch-up slowdown) ---
-        // Ensure Z is an actual aerial (at least 340 UU), capped strictly by what the car can climb to in `estBallTime`
         float minAerialZ = std::min(340.0f, maxReachableZ);
         float desiredAerialZ = std::max(sampledBallHeight, minAerialZ);
         float highZ = std::min(desiredAerialZ, maxReachableZ);
 
-        // Because the player must pitch back ~55 deg to fast-aerial, forward ground travel is ~55% of flat boosting
         float aerialForwardDrive = naturalCarDrive * 0.55f;
         if (aerialForwardDrive < 220.0f) aerialForwardDrive = 220.0f;
 
@@ -814,9 +806,8 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                                 carY + fwdDir.Y * aerialForwardDrive,
                                 highZ);
 
-        // Place `spawnPos` at the full `sampledBallDist` away from `interceptPoint` so flight time == `estBallTime`!
         float sideSign = (carX >= 0.0f) ? -1.0f : 1.0f;
-        std::uniform_real_distribution<float> loftAng(0.35f, 0.85f); // 20 to 48 deg forward-flank lob
+        std::uniform_real_distribution<float> loftAng(0.35f, 0.85f);
         float ang = loftAng(rng);
         Vector lobOriginDir = Vector(fwdDir.X * std::cos(ang) + rightDir.X * sideSign * std::sin(ang),
                                      fwdDir.Y * std::cos(ang) + rightDir.Y * sideSign * std::sin(ang),
@@ -827,7 +818,6 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
                           std::min(sampledBallHeight * 0.5f + 93.0f, 350.0f));
     }
 
-    // Clamp spawnPos inside the physical stadium walls
     if (spawnPos.X > 3650.0f) spawnPos.X = 3650.0f;
     if (spawnPos.X < -3650.0f) spawnPos.X = -3650.0f;
     if (spawnPos.Y > (targetGoalY - 350.0f)) spawnPos.Y = targetGoalY - 350.0f;
@@ -835,14 +825,13 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
     if (spawnPos.Z < 93.0f) spawnPos.Z = 93.0f;
     if (spawnPos.Z > 1850.0f) spawnPos.Z = 1850.0f;
 
-    // Clamp interceptPoint inside playable field bounds
     if (interceptPoint.X > 3400.0f) interceptPoint.X = 3400.0f;
     if (interceptPoint.X < -3400.0f) interceptPoint.X = -3400.0f;
     if (interceptPoint.Y > (targetGoalY - 300.0f)) interceptPoint.Y = targetGoalY - 300.0f;
     if (interceptPoint.Y < -4400.0f) interceptPoint.Y = -4400.0f;
 
     // =========================================================================
-    // 5. SOLVE EXACT BALLISTICS & PREVENT UNTOUCHED GOALS
+    // 5. SOLVE EXACT BALLISTICS
     // =========================================================================
     Vector finalVel;
     float exactFlightTime = 1.0f;
@@ -881,7 +870,7 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
 }
 
 void CustomAimTrainer::ExecuteReset(bool isSuccess) {
-    if (!pluginEnabled || !gameWrapper->IsInGame()) return;
+    if (!pluginEnabled || !gameWrapper->IsInFreeplay()) return;
     ServerWrapper server = gameWrapper->GetCurrentGameState();
     if (!server) return;
 
@@ -949,7 +938,7 @@ void CustomAimTrainer::CheckBackwallHit(const Vector& bPos, const Vector& bVel) 
 }
 
 void CustomAimTrainer::OnPhysicsTick() {
-    if (!pluginEnabled || !gameWrapper->IsInGame()) return;
+    if (!pluginEnabled || !gameWrapper->IsInFreeplay()) return;
 
     if (flashFeedbackTicks > 0) flashFeedbackTicks--;
     if (resetDebounceTicks > 0) resetDebounceTicks--;
@@ -1078,7 +1067,7 @@ void CustomAimTrainer::OnPhysicsTick() {
 }
 
 void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
-    if (!pluginEnabled || !gameWrapper->IsInGame()) return;
+    if (!pluginEnabled || !gameWrapper->IsInFreeplay()) return;
 
     CameraWrapper cam = gameWrapper->GetCamera();
     if (!cam) return;
@@ -1221,14 +1210,11 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
                 char tB = static_cast<char>(trajectoryColorRGBA[2] * 255.0f);
                 char tA = static_cast<char>(trajectoryColorRGBA[3] * 255.0f);
 
-                // Compute 3D unit velocity direction
                 float vMag = std::sqrt(activeBallVel.X * activeBallVel.X +
                                        activeBallVel.Y * activeBallVel.Y +
                                        activeBallVel.Z * activeBallVel.Z);
                 if (vMag > 1.0f) {
                     Vector velDir = Vector(activeBallVel.X / vMag, activeBallVel.Y / vMag, activeBallVel.Z / vMag);
-
-                    // Project 3D arrow out from ball center (160 to 320 UU scaled by KPH, well outside the 91.25 UU ball radius)
                     float worldArrowLen = 150.0f + (activeBallKph * 1.3f);
                     Vector previewEnd = Vector(
                         activeBallPos.X + velDir.X * worldArrowLen,
@@ -1236,7 +1222,6 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
                         activeBallPos.Z + velDir.Z * worldArrowLen
                     );
 
-                    // If the endpoint clips behind the camera on a steep overhead redirect, shorten the step so it stays in front
                     if (!IsInFront(previewEnd, 15.0f)) {
                         previewEnd = Vector(
                             activeBallPos.X + velDir.X * 60.0f,
@@ -1251,7 +1236,6 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
                         float dY = eScreen.Y - bScreen.Y;
                         float sDist = std::sqrt(dX * dX + dY * dY);
 
-                        // Enforce a clear 2D screen arrow length [45px .. 140px] so it is NEVER a dot and NEVER spans the whole screen
                         if (sDist > 0.5f) {
                             float dir2dX = dX / sDist;
                             float dir2dY = dY / sDist;
@@ -1267,25 +1251,25 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
                             float normX = -dir2dY;
                             float normY = dir2dX;
 
-                            // 1. Dark outer shadow for contrast
+                            // Outer shadow
                             canvas.SetColor(static_cast<char>(10), static_cast<char>(10), static_cast<char>(15), static_cast<char>(220));
                             for (float w = -trajectoryWidth * 0.5f - 1.5f; w <= trajectoryWidth * 0.5f + 1.5f; w += 1.0f) {
                                 canvas.DrawLine(Vector2F{ bScreen.X + normX * w, bScreen.Y + normY * w },
                                                 Vector2F{ eScreen.X + normX * w, eScreen.Y + normY * w });
                             }
 
-                            // 2. Main colored laser shaft
+                            // Colored shaft
                             canvas.SetColor(tR, tG, tB, tA);
                             for (float w = -trajectoryWidth * 0.5f; w <= trajectoryWidth * 0.5f; w += 1.0f) {
                                 canvas.DrawLine(Vector2F{ bScreen.X + normX * w, bScreen.Y + normY * w },
                                                 Vector2F{ eScreen.X + normX * w, eScreen.Y + normY * w });
                             }
 
-                            // 3. Bright center core line
+                            // White core
                             canvas.SetColor(static_cast<char>(255), static_cast<char>(255), static_cast<char>(255), static_cast<char>(240));
                             canvas.DrawLine(bScreen, eScreen);
 
-                            // 4. Directional Arrowhead Chevron at `eScreen` so direction is 100% obvious
+                            // Chevron head
                             float headLen = 14.0f;
                             float headWing = 8.0f;
                             Vector2F wingLeft = {
@@ -1307,7 +1291,7 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
                     }
                 }
 
-                // 5. ALWAYS Render the KPH Badge next to the ball (never skipped even if line is foreshortened)
+                // KPH Badge
                 float badgeScale = 1.15f;
                 std::string kphStr = std::to_string(static_cast<int>(std::round(activeBallKph))) + " KPH";
                 Vector2F txtSz = canvas.GetStringSize(kphStr, badgeScale, badgeScale);
@@ -1320,13 +1304,11 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
                 if (plateY > screenSize.Y - txtSz.Y - 15.0f) plateY = screenSize.Y - txtSz.Y - 15.0f;
                 if (plateY < 10.0f) plateY = 10.0f;
 
-                // Dark background plate
                 canvas.SetColor(static_cast<char>(12), static_cast<char>(12), static_cast<char>(18), static_cast<char>(235));
                 for (float r = 0.0f; r < txtSz.Y + 6.0f; r += 1.5f) {
                     canvas.DrawLine(Vector2F{ plateX - 5.0f, plateY - 3.0f + r }, Vector2F{ plateX + txtSz.X + 6.0f, plateY - 3.0f + r });
                 }
 
-                // Colored top/bottom accent trim
                 canvas.SetColor(tR, tG, tB, static_cast<char>(255));
                 canvas.DrawLine(Vector2F{ plateX - 5.0f, plateY - 3.0f }, Vector2F{ plateX + txtSz.X + 6.0f, plateY - 3.0f });
                 canvas.DrawLine(Vector2F{ plateX - 5.0f, plateY + txtSz.Y + 3.0f }, Vector2F{ plateX + txtSz.X + 6.0f, plateY + txtSz.Y + 3.0f });
@@ -1404,7 +1386,15 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
 void CustomAimTrainer::RenderSettings() {
     bool changed = false;
 
-    if (ImGui::Checkbox("Enable Aim Trainer", &pluginEnabled)) changed = true;
+    if (ImGui::Checkbox("Enable Aim Trainer", &pluginEnabled)) {
+        changed = true;
+        if (!pluginEnabled) {
+            shotActive = false;
+            waitingForPlayerInput = false;
+        } else {
+            requestImmediateReset = true;
+        }
+    }
     if (!pluginEnabled) {
         if (changed) SaveSettingsToCvars();
         return;
