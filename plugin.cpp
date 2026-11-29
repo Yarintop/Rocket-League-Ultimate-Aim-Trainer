@@ -80,6 +80,7 @@ void CustomAimTrainer::RegisterPersistentCvars() {
     cvarManager->registerCvar("cat_speed_min", "45.0", "Ball Min KPH", true, true, 10.0f, true, 150.0f);
     cvarManager->registerCvar("cat_speed_max", "85.0", "Ball Max KPH", true, true, 10.0f, true, 150.0f);
 
+    cvarManager->registerCvar("cat_shot_until_hit", "1", "Repeat Shot Until Hit", true, true, 0, true, 1);
     cvarManager->registerCvar("cat_inf_time", "0", "Infinite Shot Time", true, true, 0, true, 1);
     cvarManager->registerCvar("cat_timeout", "6.0", "Shot Timeout Seconds", true, true, 3.0f, true, 30.0f);
     cvarManager->registerCvar("cat_fail_ground", "0", "Fail on Ground Touch", true, true, 0, true, 1);
@@ -153,6 +154,7 @@ void CustomAimTrainer::LoadSettingsFromCvars() {
     if (auto c = getC("cat_speed_min")) minKph = c.getFloatValue();
     if (auto c = getC("cat_speed_max")) maxKph = c.getFloatValue();
 
+    if (auto c = getC("cat_shot_until_hit")) shotUntilHit = c.getBoolValue();
     if (auto c = getC("cat_inf_time")) infiniteShotTime = c.getBoolValue();
     if (auto c = getC("cat_timeout")) shotTimeout = c.getFloatValue();
     if (auto c = getC("cat_fail_ground")) failOnGroundTouch = c.getBoolValue();
@@ -230,6 +232,7 @@ void CustomAimTrainer::SaveSettingsToCvars() {
     setC("cat_speed_min", minKph);
     setC("cat_speed_max", maxKph);
 
+    setC("cat_shot_until_hit", shotUntilHit);
     setC("cat_inf_time", infiniteShotTime);
     setC("cat_timeout", shotTimeout);
     setC("cat_fail_ground", failOnGroundTouch);
@@ -301,6 +304,7 @@ void CustomAimTrainer::ResetToDefaults() {
     minKph = 45.0f;
     maxKph = 85.0f;
 
+    shotUntilHit = true;
     infiniteShotTime = false;
     shotTimeout = 6.0f;
     failOnGroundTouch = false;
@@ -894,7 +898,18 @@ void CustomAimTrainer::ExecuteReset(bool isSuccess) {
         currentStreak = 0;
     }
 
-    if (!lockCurrentShot || !shotActive) {
+    bool shouldGenerateNew = false;
+    if (lockCurrentShot) {
+        shouldGenerateNew = false;
+    } else if (!shotActive) {
+        shouldGenerateNew = true;
+    } else if (shotUntilHit) {
+        shouldGenerateNew = isSuccess;
+    } else {
+        shouldGenerateNew = true;
+    }
+
+    if (shouldGenerateNew) {
         GenerateNewShot(server);
     }
 
@@ -1560,6 +1575,11 @@ void CustomAimTrainer::RenderSettings() {
     ImGui::Separator();
     ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "TRAINING RULES");
     ImGui::Separator();
+
+    if (ImGui::Checkbox("Repeat Shot Until Hit", &shotUntilHit)) changed = true;
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("When enabled, missing a shot repeats the same shot layout. Scoring advances to a new random shot.");
+    }
 
     if (ImGui::Checkbox("Infinite Shot Time", &infiniteShotTime)) changed = true;
     if (!infiniteShotTime) {

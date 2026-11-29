@@ -85,6 +85,7 @@ public:
     float maxKph = 85.0f;
 
     // Rules
+    bool shotUntilHit = true; // Repeats shot on miss, advances on hit
     bool infiniteShotTime = false;
     float shotTimeout = 6.0f;
     bool failOnGroundTouch = false;
