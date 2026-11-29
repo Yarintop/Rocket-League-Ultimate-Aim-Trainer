@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-BAKKESMOD_PLUGIN(CustomAimTrainer, "Yarin's Ultimate Aim Trainer", "1.1", PLUGINTYPE_FREEPLAY)
+BAKKESMOD_PLUGIN(CustomAimTrainer, "Yarin's Ultimate Aim Trainer", "1.4", PLUGINTYPE_FREEPLAY)
 
 std::shared_ptr<CVarManagerWrapper> _globalCvarManager;
 
@@ -53,6 +53,11 @@ void CustomAimTrainer::RegisterPersistentCvars() {
     cvarManager->registerCvar("cat_hud_col_g", "1.0", "HUD Color G", true, true, 0.0f, true, 1.0f);
     cvarManager->registerCvar("cat_hud_col_b", "1.0", "HUD Color B", true, true, 0.0f, true, 1.0f);
     cvarManager->registerCvar("cat_hud_col_a", "1.0", "HUD Color A", true, true, 0.0f, true, 1.0f);
+
+    cvarManager->registerCvar("cat_hud_speed_banner", "1", "Show Impact Speed Banner", true, true, 0, true, 1);
+    cvarManager->registerCvar("cat_hud_speed_scale", "3.0", "Impact Speed Text Scale", true, true, 1.5f, true, 6.0f);
+    cvarManager->registerCvar("cat_flash_target_color", "0", "Flash Target Color on Hit/Miss", true, true, 0, true, 1);
+    cvarManager->registerCvar("cat_flash_duration", "1.5", "Target Flash Duration Seconds", true, true, 0.5f, true, 5.0f);
 
     cvarManager->registerCvar("cat_req_kph_min", "0.0", "Required Minimum Target Hit KPH", true, true, 0.0f, true, 200.0f);
     cvarManager->registerCvar("cat_req_kph_max", "200.0", "Required Maximum Target Hit KPH", true, true, 0.0f, true, 200.0f);
@@ -127,6 +132,11 @@ void CustomAimTrainer::LoadSettingsFromCvars() {
     if (auto c = getC("cat_hud_col_g")) hudColorRGBA[1] = c.getFloatValue();
     if (auto c = getC("cat_hud_col_b")) hudColorRGBA[2] = c.getFloatValue();
     if (auto c = getC("cat_hud_col_a")) hudColorRGBA[3] = c.getFloatValue();
+
+    if (auto c = getC("cat_hud_speed_banner")) showImpactSpeedBanner = c.getBoolValue();
+    if (auto c = getC("cat_hud_speed_scale")) impactSpeedScale = c.getFloatValue();
+    if (auto c = getC("cat_flash_target_color")) flashTargetColor = c.getBoolValue();
+    if (auto c = getC("cat_flash_duration")) targetFlashDuration = c.getFloatValue();
 
     if (auto c = getC("cat_req_kph_min")) requiredMinHitKph = c.getFloatValue();
     if (auto c = getC("cat_req_kph_max")) requiredMaxHitKph = c.getFloatValue();
@@ -206,6 +216,11 @@ void CustomAimTrainer::SaveSettingsToCvars() {
     setC("cat_hud_col_b", hudColorRGBA[2]);
     setC("cat_hud_col_a", hudColorRGBA[3]);
 
+    setC("cat_hud_speed_banner", showImpactSpeedBanner);
+    setC("cat_hud_speed_scale", impactSpeedScale);
+    setC("cat_flash_target_color", flashTargetColor);
+    setC("cat_flash_duration", targetFlashDuration);
+
     setC("cat_req_kph_min", requiredMinHitKph);
     setC("cat_req_kph_max", requiredMaxHitKph);
 
@@ -278,6 +293,11 @@ void CustomAimTrainer::ResetToDefaults() {
     hudColorRGBA[2] = 1.0f;
     hudColorRGBA[3] = 1.0f;
 
+    showImpactSpeedBanner = true;
+    impactSpeedScale = 3.0f;
+    flashTargetColor = false;
+    targetFlashDuration = 1.5f;
+
     requiredMinHitKph = 0.0f;
     requiredMaxHitKph = 200.0f;
 
@@ -315,7 +335,7 @@ void CustomAimTrainer::ResetToDefaults() {
 
     SaveSettingsToCvars();
     RecalculateTargetGeometry();
-    requestImmediateReset = true;
+    settingChangedReset = true;
 }
 
 void CustomAimTrainer::onLoad() {
@@ -332,7 +352,7 @@ void CustomAimTrainer::onLoad() {
             shotActive = false;
             waitingForPlayerInput = false;
         } else {
-            requestImmediateReset = true;
+            settingChangedReset = true;
         }
     }, "Toggles Custom Aim Trainer on/off", PERMISSION_ALL);
 
@@ -877,7 +897,7 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
     activeBallKph = std::sqrt(finalVel.X * finalVel.X + finalVel.Y * finalVel.Y + finalVel.Z * finalVel.Z) * 0.036f;
 }
 
-void CustomAimTrainer::ExecuteReset(bool isSuccess) {
+void CustomAimTrainer::ExecuteReset(bool isSuccess, float impactSpeedKph) {
     if (!pluginEnabled || !gameWrapper->IsInFreeplay()) return;
     ServerWrapper server = gameWrapper->GetCurrentGameState();
     if (!server) return;
@@ -888,7 +908,10 @@ void CustomAimTrainer::ExecuteReset(bool isSuccess) {
 
     totalAttempts++;
     lastShotWasSuccess = isSuccess;
-    flashFeedbackTicks = 20;
+    lastImpactKph = impactSpeedKph;
+
+    // Set feedback ticks based on user configurable flash duration slider (120Hz ticks)
+    flashFeedbackTicks = static_cast<int>(targetFlashDuration * 120.0f);
 
     if (isSuccess) {
         currentStreak++;
@@ -899,18 +922,31 @@ void CustomAimTrainer::ExecuteReset(bool isSuccess) {
     }
 
     bool shouldGenerateNew = false;
-    if (requestImmediateReset) {
+
+    // 1. Explicit UI Setting modifications force an immediate fresh shot recalculation
+    if (settingChangedReset) {
         shouldGenerateNew = true;
+        settingChangedReset = false;
         requestImmediateReset = false;
-    } else if (lockCurrentShot) {
+    }
+    // 2. Lock current shot override
+    else if (lockCurrentShot) {
         shouldGenerateNew = false;
-    } else if (!shotActive) {
-        shouldGenerateNew = true;
-    } else if (shotUntilHit) {
-        shouldGenerateNew = isSuccess;
-    } else {
+    }
+    // 3. First-time scenario initialization
+    else if (!shotActive) {
         shouldGenerateNew = true;
     }
+    // 4. Repeat until hit mode (Manual resets and misses keep current shot; only a hit generates a new one)
+    else if (shotUntilHit) {
+        shouldGenerateNew = isSuccess;
+    }
+    // 5. Default mode (Always generate new)
+    else {
+        shouldGenerateNew = true;
+    }
+
+    requestImmediateReset = false;
 
     if (shouldGenerateNew) {
         GenerateNewShot(server);
@@ -954,7 +990,8 @@ void CustomAimTrainer::CheckBackwallHit(const Vector& bPos, const Vector& bVel) 
         backwallCooldownTicks = 25;
 
         if (backwallHitCount > maxBackwallHits) {
-            ExecuteReset(false);
+            float kph = std::sqrt(bVel.X * bVel.X + bVel.Y * bVel.Y + bVel.Z * bVel.Z) * 0.036f;
+            ExecuteReset(false, kph);
         }
     }
 }
@@ -965,8 +1002,8 @@ void CustomAimTrainer::OnPhysicsTick() {
     if (flashFeedbackTicks > 0) flashFeedbackTicks--;
     if (resetDebounceTicks > 0) resetDebounceTicks--;
 
-    if (requestImmediateReset) {
-        ExecuteReset(false);
+    if (requestImmediateReset || settingChangedReset) {
+        ExecuteReset(false, 0.0f);
         return;
     }
 
@@ -978,7 +1015,7 @@ void CustomAimTrainer::OnPhysicsTick() {
     if (!ball || !car) return;
 
     if (!shotActive) {
-        ExecuteReset(false);
+        ExecuteReset(false, 0.0f);
         return;
     }
 
@@ -1027,7 +1064,8 @@ void CustomAimTrainer::OnPhysicsTick() {
     if (!infiniteShotTime) {
         remainingTime -= (1.0f / 120.0f);
         if (remainingTime <= 0.0f) {
-            ExecuteReset(false);
+            float kph = std::sqrt(bVel.X * bVel.X + bVel.Y * bVel.Y + bVel.Z * bVel.Z) * 0.036f;
+            ExecuteReset(false, kph);
             return;
         }
     }
@@ -1035,7 +1073,8 @@ void CustomAimTrainer::OnPhysicsTick() {
     if (playerHasTouchedBall) {
         if (bPos.Z > 125.0f) hasLeftGroundAfterHit = true;
         if (failOnGroundTouch && hasLeftGroundAfterHit && bPos.Z <= 95.0f) {
-            ExecuteReset(false);
+            float kph = std::sqrt(bVel.X * bVel.X + bVel.Y * bVel.Y + bVel.Z * bVel.Z) * 0.036f;
+            ExecuteReset(false, kph);
             return;
         }
     }
@@ -1060,7 +1099,7 @@ void CustomAimTrainer::OnPhysicsTick() {
         if (crossedWall) {
             bool inTargetY = std::abs(bPos.Y - currentTargetCenter.Y) <= halfW;
             bool inTargetZ = std::abs(bPos.Z - currentTargetCenter.Z) <= halfH;
-            ExecuteReset(inTargetY && inTargetZ && speedValid);
+            ExecuteReset(inTargetY && inTargetZ && speedValid, hitSpeedKph);
             return;
         }
     }
@@ -1073,14 +1112,14 @@ void CustomAimTrainer::OnPhysicsTick() {
                 bool inTargetX = std::abs(bPos.X - currentTargetCenter.X) <= halfW;
                 bool inTargetZ = std::abs(bPos.Z - currentTargetCenter.Z) <= halfH;
                 if (inGoalOpening) {
-                    ExecuteReset(inTargetX && inTargetZ && speedValid);
+                    ExecuteReset(inTargetX && inTargetZ && speedValid, hitSpeedKph);
                     return;
                 }
             }
             else if (targetSurface == TargetSurface::BackWall) {
                 bool inTargetX = std::abs(bPos.X - currentTargetCenter.X) <= halfW;
                 bool inTargetZ = std::abs(bPos.Z - currentTargetCenter.Z) <= halfH;
-                ExecuteReset(inTargetX && inTargetZ && speedValid);
+                ExecuteReset(inTargetX && inTargetZ && speedValid, hitSpeedKph);
                 return;
             }
         }
@@ -1166,7 +1205,9 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
 
             if (IsOnScreen(pTL) || IsOnScreen(pTR) || IsOnScreen(pBL) || IsOnScreen(pBR)) {
                 char cR, cG, cB, cA;
-                if (flashFeedbackTicks > 0) {
+
+                // Color flash on target outline is controlled strictly by flashTargetColor setting
+                if (flashTargetColor && flashFeedbackTicks > 0) {
                     if (lastShotWasSuccess) {
                         cR = 0; cG = static_cast<char>(255); cB = 0; cA = static_cast<char>(255);
                     } else {
@@ -1402,6 +1443,40 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
         canvas.SetColor(static_cast<char>(120), static_cast<char>(230), static_cast<char>(255), static_cast<char>(230));
     }
     canvas.DrawString(line2, hudScale * 0.9f, hudScale * 0.9f);
+
+    // --- 4. TOP-CENTER IMPACT SPEED BANNER HUD ---
+    if (showImpactSpeedBanner && flashFeedbackTicks > 0) {
+        std::string speedBannerStr = std::to_string(static_cast<int>(std::round(lastImpactKph))) + " KPH";
+        Vector2F bannerTextSz = canvas.GetStringSize(speedBannerStr, impactSpeedScale, impactSpeedScale);
+
+        float bannerX = (screenSize.X - bannerTextSz.X) * 0.5f;
+        float bannerY = 45.0f;
+
+        char sR, sG, sB, sA;
+        if (lastShotWasSuccess) {
+            sR = 50; sG = static_cast<char>(255); sB = 80; sA = static_cast<char>(255); // Bright Green
+        } else {
+            sR = static_cast<char>(255); sG = 50; sB = 50; sA = static_cast<char>(255); // Bright Red
+        }
+
+        // Dark backdrop
+        float pPadX = 24.0f;
+        float pPadY = 10.0f;
+        canvas.SetColor(static_cast<char>(10), static_cast<char>(10), static_cast<char>(14), static_cast<char>(220));
+        for (float r = 0.0f; r < bannerTextSz.Y + (pPadY * 2.0f); r += 2.0f) {
+            canvas.DrawLine(Vector2F{ bannerX - pPadX, bannerY - pPadY + r }, Vector2F{ bannerX + bannerTextSz.X + pPadX, bannerY - pPadY + r });
+        }
+
+        // Accent borders
+        canvas.SetColor(sR, sG, sB, static_cast<char>(255));
+        canvas.DrawLine(Vector2F{ bannerX - pPadX, bannerY - pPadY }, Vector2F{ bannerX + bannerTextSz.X + pPadX, bannerY - pPadY });
+        canvas.DrawLine(Vector2F{ bannerX - pPadX, bannerY + bannerTextSz.Y + pPadY }, Vector2F{ bannerX + bannerTextSz.X + pPadX, bannerY + bannerTextSz.Y + pPadY });
+
+        // Speed text
+        canvas.SetPosition(Vector2F{ bannerX, bannerY });
+        canvas.SetColor(sR, sG, sB, sA);
+        canvas.DrawString(speedBannerStr, impactSpeedScale, impactSpeedScale);
+    }
 }
 
 void CustomAimTrainer::RenderSettings() {
@@ -1413,7 +1488,7 @@ void CustomAimTrainer::RenderSettings() {
             shotActive = false;
             waitingForPlayerInput = false;
         } else {
-            requestImmediateReset = true;
+            settingChangedReset = true;
         }
     }
     if (!pluginEnabled) {
@@ -1430,7 +1505,7 @@ void CustomAimTrainer::RenderSettings() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Spawn Next Shot")) {
-        requestImmediateReset = true;
+        settingChangedReset = true;
     }
     ImGui::SameLine();
     if (ImGui::Button("Reset to Defaults")) {
@@ -1448,7 +1523,7 @@ void CustomAimTrainer::RenderSettings() {
     if (ImGui::Combo("Target Wall", &currentSurf, surfaces, IM_ARRAYSIZE(surfaces))) {
         targetSurface = static_cast<TargetSurface>(currentSurf);
         ClampRangesToSurface();
-        requestImmediateReset = true;
+        settingChangedReset = true;
         changed = true;
     }
 
@@ -1468,7 +1543,7 @@ void CustomAimTrainer::RenderSettings() {
     }
 
     if (targetChanged) {
-        requestImmediateReset = true;
+        settingChangedReset = true;
         changed = true;
     }
 
@@ -1486,7 +1561,7 @@ void CustomAimTrainer::RenderSettings() {
     int currentMode = static_cast<int>(scenarioMode);
     if (ImGui::Combo("Scenario Mode", &currentMode, modes, IM_ARRAYSIZE(modes))) {
         scenarioMode = static_cast<ScenarioMode>(currentMode);
-        requestImmediateReset = true;
+        settingChangedReset = true;
         changed = true;
     }
 
@@ -1495,7 +1570,7 @@ void CustomAimTrainer::RenderSettings() {
         int currentCocoDist = static_cast<int>(cocoDistance);
         if (ImGui::Combo("Coco Wall Distance", &currentCocoDist, cocoDists, IM_ARRAYSIZE(cocoDists))) {
             cocoDistance = static_cast<CocoDistance>(currentCocoDist);
-            requestImmediateReset = true;
+            settingChangedReset = true;
             changed = true;
         }
 
@@ -1503,7 +1578,7 @@ void CustomAimTrainer::RenderSettings() {
         int currentDelivery = static_cast<int>(cocoDelivery);
         if (ImGui::Combo("Ball Delivery Style", &currentDelivery, deliveryModes, IM_ARRAYSIZE(deliveryModes))) {
             cocoDelivery = static_cast<CocoDeliveryMode>(currentDelivery);
-            requestImmediateReset = true;
+            settingChangedReset = true;
             changed = true;
         }
 
@@ -1512,29 +1587,29 @@ void CustomAimTrainer::RenderSettings() {
     else {
         if (scenarioMode == ScenarioMode::MovingPack) {
             ImGui::Text("Active Shot Categories (Check to include):");
-            if (ImGui::Checkbox("Redirects (From Behind / Over Car)", &enableRedirects)) { requestImmediateReset = true; changed = true; }
+            if (ImGui::Checkbox("Redirects (From Behind / Over Car)", &enableRedirects)) { settingChangedReset = true; changed = true; }
             ImGui::SameLine();
-            if (ImGui::Checkbox("Crossfield Passes", &enableCrosses)) { requestImmediateReset = true; changed = true; }
-            if (ImGui::Checkbox("Clearing Pops & Feeds", &enableClearingPops)) { requestImmediateReset = true; changed = true; }
+            if (ImGui::Checkbox("Crossfield Passes", &enableCrosses)) { settingChangedReset = true; changed = true; }
+            if (ImGui::Checkbox("Clearing Pops & Feeds", &enableClearingPops)) { settingChangedReset = true; changed = true; }
             ImGui::SameLine();
-            if (ImGui::Checkbox("Backboard Rebound Reads", &enableBackboardReads)) { requestImmediateReset = true; changed = true; }
-            if (ImGui::Checkbox("Catch & Ground Dribble", &enableCatchAndDribble)) { requestImmediateReset = true; changed = true; }
+            if (ImGui::Checkbox("Backboard Rebound Reads", &enableBackboardReads)) { settingChangedReset = true; changed = true; }
+            if (ImGui::Checkbox("Catch & Ground Dribble", &enableCatchAndDribble)) { settingChangedReset = true; changed = true; }
             ImGui::SameLine();
-            if (ImGui::Checkbox("Rolling First-Touch Strike", &enableRollingStrike)) { requestImmediateReset = true; changed = true; }
-            if (ImGui::Checkbox("Lofted High Aerial", &enableLoftedAerial)) { requestImmediateReset = true; changed = true; }
+            if (ImGui::Checkbox("Rolling First-Touch Strike", &enableRollingStrike)) { settingChangedReset = true; changed = true; }
+            if (ImGui::Checkbox("Lofted High Aerial", &enableLoftedAerial)) { settingChangedReset = true; changed = true; }
         }
 
-        if (ImGui::RangeSliderFloat("Initial Ball Speed [Min - Max]", &minKph, &maxKph, 10.0f, 150.0f, "%.0f - %.0f KPH")) { requestImmediateReset = true; changed = true; }
-        if (ImGui::RangeSliderFloat("Ball Distance From Car", &ballDistXYMin, &ballDistXYMax, 300.0f, 4000.0f, "%.0f - %.0f")) { requestImmediateReset = true; changed = true; }
-        if (ImGui::RangeSliderFloat("Ball Elevation / Height", &ballHeightMin, &ballHeightMax, 93.0f, 1500.0f, "%.0f - %.0f")) { requestImmediateReset = true; changed = true; }
+        if (ImGui::RangeSliderFloat("Initial Ball Speed [Min - Max]", &minKph, &maxKph, 10.0f, 150.0f, "%.0f - %.0f KPH")) { settingChangedReset = true; changed = true; }
+        if (ImGui::RangeSliderFloat("Ball Distance From Car", &ballDistXYMin, &ballDistXYMax, 300.0f, 4000.0f, "%.0f - %.0f")) { settingChangedReset = true; changed = true; }
+        if (ImGui::RangeSliderFloat("Ball Elevation / Height", &ballHeightMin, &ballHeightMax, 93.0f, 1500.0f, "%.0f - %.0f")) { settingChangedReset = true; changed = true; }
 
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(ImVec4(0.3f, 0.7f, 1.0f, 1.0f), "CAR SPAWN POSITIONING");
         ImGui::Separator();
 
-        if (ImGui::RangeSliderFloat("Distance from Goal [Min - Max]", &carGoalDistMin, &carGoalDistMax, 1200.0f, 5200.0f, "%.0f - %.0f")) { requestImmediateReset = true; changed = true; }
-        if (ImGui::SliderFloat("Lane Width (Sideline Avoidance)", &carMaxLateralX, 500.0f, 2800.0f, "+/- %.0f")) { requestImmediateReset = true; changed = true; }
+        if (ImGui::RangeSliderFloat("Distance from Goal [Min - Max]", &carGoalDistMin, &carGoalDistMax, 1200.0f, 5200.0f, "%.0f - %.0f")) { settingChangedReset = true; changed = true; }
+        if (ImGui::SliderFloat("Lane Width (Sideline Avoidance)", &carMaxLateralX, 500.0f, 2800.0f, "+/- %.0f")) { settingChangedReset = true; changed = true; }
     }
 
     char kphFormatBuf[64];
@@ -1572,6 +1647,14 @@ void CustomAimTrainer::RenderSettings() {
     if (ImGui::Checkbox("Show Dark Backdrop Box", &hudShowBackground)) changed = true;
     if (ImGui::SliderFloat("HUD Position X", &hudPosX, 10.0f, 1920.0f, "%.0f px")) changed = true;
     if (ImGui::SliderFloat("HUD Position Y", &hudPosY, 10.0f, 1080.0f, "%.0f px")) changed = true;
+
+    if (ImGui::Checkbox("Show Impact Speed Banner (Top Center)", &showImpactSpeedBanner)) changed = true;
+    if (showImpactSpeedBanner) {
+        if (ImGui::SliderFloat("Speed Banner Text Scale", &impactSpeedScale, 1.5f, 6.0f, "%.1fx")) changed = true;
+    }
+
+    if (ImGui::Checkbox("Flash Target Color on Hit/Miss", &flashTargetColor)) changed = true;
+    if (ImGui::SliderFloat("Target Flash Duration (Seconds)", &targetFlashDuration, 0.5f, 5.0f, "%.1f s")) changed = true;
 
     ImGui::Spacing();
     ImGui::Separator();

@@ -52,6 +52,12 @@ public:
     float hudPosY = 50.0f;
     bool hudShowBackground = true;
 
+    // Impact Speed & Target Flash Options
+    bool showImpactSpeedBanner = true;
+    float impactSpeedScale = 3.0f;
+    bool flashTargetColor = false;
+    float targetFlashDuration = 1.5f;
+
     // Required Target Impact Speed (KPH)
     float requiredMinHitKph = 0.0f;
     float requiredMaxHitKph = 200.0f;
@@ -85,7 +91,7 @@ public:
     float maxKph = 85.0f;
 
     // Rules
-    bool shotUntilHit = true; // Repeats shot on miss, advances on hit
+    bool shotUntilHit = true;
     bool infiniteShotTime = false;
     float shotTimeout = 6.0f;
     bool failOnGroundTouch = false;
@@ -111,6 +117,7 @@ public:
     bool shotActive = false;
     bool hasLeftGroundAfterHit = false;
     bool requestImmediateReset = false;
+    bool settingChangedReset = false;
     int resetDebounceTicks = 0;
     int backwallHitCount = 0;
     int backwallCooldownTicks = 0;
@@ -118,9 +125,10 @@ public:
     int settleTicks = 0;
     Vector lastBallVel = Vector(0.0f, 0.0f, 0.0f);
 
-    // Hit / Miss Flash Feedback
+    // Hit / Miss Feedback & Impact Speed Recording
     int flashFeedbackTicks = 0;
     bool lastShotWasSuccess = false;
+    float lastImpactKph = 0.0f;
 
     // Stats
     int currentStreak = 0;
@@ -141,7 +149,7 @@ public:
     void ClampRangesToSurface();
     void DetectTargetGoal(ServerWrapper& server);
     void GenerateNewShot(ServerWrapper& server);
-    void ExecuteReset(bool isSuccess);
+    void ExecuteReset(bool isSuccess, float impactSpeedKph = 0.0f);
     void RecalculateTargetGeometry();
     void OnPhysicsTick();
     void CheckBackwallHit(const Vector& bPos, const Vector& bVel);
