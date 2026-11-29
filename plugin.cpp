@@ -899,7 +899,10 @@ void CustomAimTrainer::ExecuteReset(bool isSuccess) {
     }
 
     bool shouldGenerateNew = false;
-    if (lockCurrentShot) {
+    if (requestImmediateReset) {
+        shouldGenerateNew = true;
+        requestImmediateReset = false;
+    } else if (lockCurrentShot) {
         shouldGenerateNew = false;
     } else if (!shotActive) {
         shouldGenerateNew = true;
@@ -963,7 +966,6 @@ void CustomAimTrainer::OnPhysicsTick() {
     if (resetDebounceTicks > 0) resetDebounceTicks--;
 
     if (requestImmediateReset) {
-        requestImmediateReset = false;
         ExecuteReset(false);
         return;
     }
@@ -1446,7 +1448,7 @@ void CustomAimTrainer::RenderSettings() {
     if (ImGui::Combo("Target Wall", &currentSurf, surfaces, IM_ARRAYSIZE(surfaces))) {
         targetSurface = static_cast<TargetSurface>(currentSurf);
         ClampRangesToSurface();
-        RecalculateTargetGeometry();
+        requestImmediateReset = true;
         changed = true;
     }
 
@@ -1466,7 +1468,7 @@ void CustomAimTrainer::RenderSettings() {
     }
 
     if (targetChanged) {
-        RecalculateTargetGeometry();
+        requestImmediateReset = true;
         changed = true;
     }
 
@@ -1510,29 +1512,29 @@ void CustomAimTrainer::RenderSettings() {
     else {
         if (scenarioMode == ScenarioMode::MovingPack) {
             ImGui::Text("Active Shot Categories (Check to include):");
-            if (ImGui::Checkbox("Redirects (From Behind / Over Car)", &enableRedirects)) changed = true;
+            if (ImGui::Checkbox("Redirects (From Behind / Over Car)", &enableRedirects)) { requestImmediateReset = true; changed = true; }
             ImGui::SameLine();
-            if (ImGui::Checkbox("Crossfield Passes", &enableCrosses)) changed = true;
-            if (ImGui::Checkbox("Clearing Pops & Feeds", &enableClearingPops)) changed = true;
+            if (ImGui::Checkbox("Crossfield Passes", &enableCrosses)) { requestImmediateReset = true; changed = true; }
+            if (ImGui::Checkbox("Clearing Pops & Feeds", &enableClearingPops)) { requestImmediateReset = true; changed = true; }
             ImGui::SameLine();
-            if (ImGui::Checkbox("Backboard Rebound Reads", &enableBackboardReads)) changed = true;
-            if (ImGui::Checkbox("Catch & Ground Dribble", &enableCatchAndDribble)) changed = true;
+            if (ImGui::Checkbox("Backboard Rebound Reads", &enableBackboardReads)) { requestImmediateReset = true; changed = true; }
+            if (ImGui::Checkbox("Catch & Ground Dribble", &enableCatchAndDribble)) { requestImmediateReset = true; changed = true; }
             ImGui::SameLine();
-            if (ImGui::Checkbox("Rolling First-Touch Strike", &enableRollingStrike)) changed = true;
-            if (ImGui::Checkbox("Lofted High Aerial", &enableLoftedAerial)) changed = true;
+            if (ImGui::Checkbox("Rolling First-Touch Strike", &enableRollingStrike)) { requestImmediateReset = true; changed = true; }
+            if (ImGui::Checkbox("Lofted High Aerial", &enableLoftedAerial)) { requestImmediateReset = true; changed = true; }
         }
 
-        if (ImGui::RangeSliderFloat("Initial Ball Speed [Min - Max]", &minKph, &maxKph, 10.0f, 150.0f, "%.0f - %.0f KPH")) changed = true;
-        if (ImGui::RangeSliderFloat("Ball Distance From Car", &ballDistXYMin, &ballDistXYMax, 300.0f, 4000.0f, "%.0f - %.0f")) changed = true;
-        if (ImGui::RangeSliderFloat("Ball Elevation / Height", &ballHeightMin, &ballHeightMax, 93.0f, 1500.0f, "%.0f - %.0f")) changed = true;
+        if (ImGui::RangeSliderFloat("Initial Ball Speed [Min - Max]", &minKph, &maxKph, 10.0f, 150.0f, "%.0f - %.0f KPH")) { requestImmediateReset = true; changed = true; }
+        if (ImGui::RangeSliderFloat("Ball Distance From Car", &ballDistXYMin, &ballDistXYMax, 300.0f, 4000.0f, "%.0f - %.0f")) { requestImmediateReset = true; changed = true; }
+        if (ImGui::RangeSliderFloat("Ball Elevation / Height", &ballHeightMin, &ballHeightMax, 93.0f, 1500.0f, "%.0f - %.0f")) { requestImmediateReset = true; changed = true; }
 
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::TextColored(ImVec4(0.3f, 0.7f, 1.0f, 1.0f), "CAR SPAWN POSITIONING");
         ImGui::Separator();
 
-        if (ImGui::RangeSliderFloat("Distance from Goal [Min - Max]", &carGoalDistMin, &carGoalDistMax, 1200.0f, 5200.0f, "%.0f - %.0f")) changed = true;
-        if (ImGui::SliderFloat("Lane Width (Sideline Avoidance)", &carMaxLateralX, 500.0f, 2800.0f, "+/- %.0f")) changed = true;
+        if (ImGui::RangeSliderFloat("Distance from Goal [Min - Max]", &carGoalDistMin, &carGoalDistMax, 1200.0f, 5200.0f, "%.0f - %.0f")) { requestImmediateReset = true; changed = true; }
+        if (ImGui::SliderFloat("Lane Width (Sideline Avoidance)", &carMaxLateralX, 500.0f, 2800.0f, "+/- %.0f")) { requestImmediateReset = true; changed = true; }
     }
 
     char kphFormatBuf[64];
