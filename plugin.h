@@ -39,10 +39,11 @@ public:
     bool drawTargetFill = true;
     float borderThickness = 4.0f;
 
-    // Trajectory Laser Line Visuals
+    // Trajectory Visualization (Training Pack Style)
     float trajectoryColorRGBA[4] = { 1.0f, 0.9f, 0.1f, 1.0f };
     float trajectoryWidth = 5.0f;
     bool showTrajectoryLine = true;
+    float shortLineTime = 0.65f;
 
     // HUD
     float hudScale = 1.8f;

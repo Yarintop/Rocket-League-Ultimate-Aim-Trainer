@@ -2,6 +2,8 @@
 #include "plugin.h"
 #include "IMGUI/imgui.h"
 #include "imgui/imgui_rangeslider.h"
+#include <algorithm>
+#include <cmath>
 
 BAKKESMOD_PLUGIN(CustomAimTrainer, "Yarin's Ultimate Aim Trainer", "1.1", PLUGINTYPE_FREEPLAY)
 
@@ -36,6 +38,7 @@ void CustomAimTrainer::RegisterPersistentCvars() {
 
     cvarManager->registerCvar("cat_traj_show", "1", "Show Trajectory Line", true, true, 0, true, 1);
     cvarManager->registerCvar("cat_traj_width", "5.0", "Trajectory Line Width", true, true, 1.0f, true, 15.0f);
+    cvarManager->registerCvar("cat_traj_time", "0.65", "Short Line Duration", true, true, 0.2f, true, 1.5f);
     cvarManager->registerCvar("cat_traj_col_r", "1.0", "Trajectory Color R", true, true, 0.0f, true, 1.0f);
     cvarManager->registerCvar("cat_traj_col_g", "0.9", "Trajectory Color G", true, true, 0.0f, true, 1.0f);
     cvarManager->registerCvar("cat_traj_col_b", "0.1", "Trajectory Color B", true, true, 0.0f, true, 1.0f);
@@ -60,7 +63,7 @@ void CustomAimTrainer::RegisterPersistentCvars() {
     cvarManager->registerCvar("cat_cat_backboard", "1", "Enable Backboard Rebound Reads", true, true, 0, true, 1);
     cvarManager->registerCvar("cat_cat_catch", "1", "Enable Catch & Ground Dribble", true, true, 0, true, 1);
     cvarManager->registerCvar("cat_cat_roll", "1", "Enable Rolling First-Touch Strike", true, true, 0, true, 1);
-    cvarManager->registerCvar("cat_cat_aerial", "1", "Enable Lofted High Aerial", true, true, 0, true, 1);
+    cvarManager->registerCvar("cat_cat_aerial", "1", "Enable Lofted Aerial", true, true, 0, true, 1);
 
     cvarManager->registerCvar("cat_coco_dist", "1", "Coco Wall Distance Option", true, true, 0, true, 3);
     cvarManager->registerCvar("cat_coco_mode", "0", "Coco Delivery Mode", true, true, 0, true, 2);
@@ -108,6 +111,7 @@ void CustomAimTrainer::LoadSettingsFromCvars() {
 
     if (auto c = getC("cat_traj_show")) showTrajectoryLine = c.getBoolValue();
     if (auto c = getC("cat_traj_width")) trajectoryWidth = c.getFloatValue();
+    if (auto c = getC("cat_traj_time")) shortLineTime = c.getFloatValue();
     if (auto c = getC("cat_traj_col_r")) trajectoryColorRGBA[0] = c.getFloatValue();
     if (auto c = getC("cat_traj_col_g")) trajectoryColorRGBA[1] = c.getFloatValue();
     if (auto c = getC("cat_traj_col_b")) trajectoryColorRGBA[2] = c.getFloatValue();
@@ -184,6 +188,7 @@ void CustomAimTrainer::SaveSettingsToCvars() {
 
     setC("cat_traj_show", showTrajectoryLine);
     setC("cat_traj_width", trajectoryWidth);
+    setC("cat_traj_time", shortLineTime);
     setC("cat_traj_col_r", trajectoryColorRGBA[0]);
     setC("cat_traj_col_g", trajectoryColorRGBA[1]);
     setC("cat_traj_col_b", trajectoryColorRGBA[2]);
@@ -254,6 +259,7 @@ void CustomAimTrainer::ResetToDefaults() {
 
     showTrajectoryLine = true;
     trajectoryWidth = 5.0f;
+    shortLineTime = 0.65f;
     trajectoryColorRGBA[0] = 1.0f;
     trajectoryColorRGBA[1] = 0.9f;
     trajectoryColorRGBA[2] = 0.1f;
@@ -535,7 +541,7 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
 
             activeCarPos = Vector(0.0f, dropY - 2400.0f, 20.0f);
             activeCarRot = Rotator(0, 16384, 0);
-        }
+        } 
         else {
             float rollSpeedKph = 55.0f;
             float uuSpeed = rollSpeedKph * 27.7778f;
@@ -565,16 +571,14 @@ void CustomAimTrainer::GenerateNewShot(ServerWrapper& server) {
     std::uniform_real_distribution<float> carXDist(-carMaxLateralX * 0.65f, carMaxLateralX * 0.65f);
 
     float sampledKph = speedDist(rng);
-    float desiredSpeedUU = sampledKph * 27.7778f; // 1 KPH = 27.7778 UU/s
+    float desiredSpeedUU = sampledKph * 27.7778f;
     float sampledBallDist = ballDistDist(rng);
     float sampledBallHeight = ballHeightDist(rng);
 
-    // Position Car within User Bounds
     float carX = carXDist(rng);
     float carY = targetGoalY - carGoalDistDist(rng);
     activeCarPos = Vector(carX, carY, 20.0f);
 
-    // Calculate unit basis vectors from Car -> Target Center
     float toTargetX = currentTargetCenter.X - carX;
     float toTargetY = currentTargetCenter.Y - carY;
     float targetDist = std::sqrt(toTargetX * toTargetX + toTargetY * toTargetY);
@@ -1199,99 +1203,99 @@ void CustomAimTrainer::RenderOverlay(CanvasWrapper canvas) {
         }
     }
 
-    // --- 2. DIRECTIONAL ARROW & GUARANTEED KPH BADGE ---
+    // --- 2. TRAINING PACK STYLE SHORT TRAJECTORY LINE ---
     if (showTrajectoryLine && waitingForPlayerInput && activeBallKph > 0.0f) {
-        if (IsInFront(activeBallPos, 20.0f)) {
-            Vector2F bScreen = canvas.ProjectF(activeBallPos);
+        const float gravityZ = -650.0f;
+        const int steps = 18;
+        const float dt = shortLineTime / static_cast<float>(steps);
 
-            if (IsOnScreen(bScreen)) {
-                char tR = static_cast<char>(trajectoryColorRGBA[0] * 255.0f);
-                char tG = static_cast<char>(trajectoryColorRGBA[1] * 255.0f);
-                char tB = static_cast<char>(trajectoryColorRGBA[2] * 255.0f);
-                char tA = static_cast<char>(trajectoryColorRGBA[3] * 255.0f);
+        char tR = static_cast<char>(trajectoryColorRGBA[0] * 255.0f);
+        char tG = static_cast<char>(trajectoryColorRGBA[1] * 255.0f);
+        char tB = static_cast<char>(trajectoryColorRGBA[2] * 255.0f);
+        char tA = static_cast<char>(trajectoryColorRGBA[3] * 255.0f);
 
-                float vMag = std::sqrt(activeBallVel.X * activeBallVel.X +
-                                       activeBallVel.Y * activeBallVel.Y +
-                                       activeBallVel.Z * activeBallVel.Z);
-                if (vMag > 1.0f) {
-                    Vector velDir = Vector(activeBallVel.X / vMag, activeBallVel.Y / vMag, activeBallVel.Z / vMag);
-                    float worldArrowLen = 150.0f + (activeBallKph * 1.3f);
-                    Vector previewEnd = Vector(
-                        activeBallPos.X + velDir.X * worldArrowLen,
-                        activeBallPos.Y + velDir.Y * worldArrowLen,
-                        activeBallPos.Z + velDir.Z * worldArrowLen
-                    );
+        std::vector<Vector> points;
+        points.reserve(steps + 1);
 
-                    if (!IsInFront(previewEnd, 15.0f)) {
-                        previewEnd = Vector(
-                            activeBallPos.X + velDir.X * 60.0f,
-                            activeBallPos.Y + velDir.Y * 60.0f,
-                            activeBallPos.Z + velDir.Z * 60.0f
-                        );
-                    }
+        for (int i = 0; i <= steps; ++i) {
+            float t = i * dt;
+            Vector pt = Vector(
+                activeBallPos.X + activeBallVel.X * t,
+                activeBallPos.Y + activeBallVel.Y * t,
+                activeBallPos.Z + activeBallVel.Z * t + 0.5f * gravityZ * t * t
+            );
 
-                    if (IsInFront(previewEnd, 15.0f)) {
-                        Vector2F eScreen = canvas.ProjectF(previewEnd);
-                        float dX = eScreen.X - bScreen.X;
-                        float dY = eScreen.Y - bScreen.Y;
-                        float sDist = std::sqrt(dX * dX + dY * dY);
+            if (pt.Z < 93.0f && i > 0) {
+                pt.Z = 93.0f;
+                points.push_back(pt);
+                break;
+            }
+            points.push_back(pt);
+        }
 
-                        if (sDist > 0.5f) {
-                            float dir2dX = dX / sDist;
-                            float dir2dY = dY / sDist;
+        // Draw segmented training line with ground shadow indicators
+        if (points.size() >= 2) {
+            float halfWidth = trajectoryWidth * 0.5f;
 
-                            float targetPxLen = 45.0f + (activeBallKph * 0.55f);
-                            if (targetPxLen > 135.0f) targetPxLen = 135.0f;
-                            float finalPxLen = std::max(sDist, targetPxLen);
-                            if (finalPxLen > 140.0f) finalPxLen = 140.0f;
+            for (size_t i = 0; i + 1 < points.size(); ++i) {
+                if (!IsInFront(points[i], 15.0f) || !IsInFront(points[i + 1], 15.0f)) continue;
 
-                            eScreen.X = bScreen.X + dir2dX * finalPxLen;
-                            eScreen.Y = bScreen.Y + dir2dY * finalPxLen;
+                Vector2F p1 = canvas.ProjectF(points[i]);
+                Vector2F p2 = canvas.ProjectF(points[i + 1]);
+                if (!IsOnScreen(p1) && !IsOnScreen(p2)) continue;
 
-                            float normX = -dir2dY;
-                            float normY = dir2dX;
+                float segProgress = static_cast<float>(i) / static_cast<float>(points.size() - 1);
+                float alphaScale = (1.0f - segProgress * 0.45f);
 
-                            // Outer shadow
-                            canvas.SetColor(static_cast<char>(10), static_cast<char>(10), static_cast<char>(15), static_cast<char>(220));
-                            for (float w = -trajectoryWidth * 0.5f - 1.5f; w <= trajectoryWidth * 0.5f + 1.5f; w += 1.0f) {
-                                canvas.DrawLine(Vector2F{ bScreen.X + normX * w, bScreen.Y + normY * w },
-                                                Vector2F{ eScreen.X + normX * w, eScreen.Y + normY * w });
-                            }
+                // Ground shadow line for true 3D spatial anchor
+                if (i % 3 == 0) {
+                    Vector gWorld = Vector(points[i].X, points[i].Y, 0.0f);
+                    if (IsInFront(gWorld, 15.0f)) {
+                        Vector2F gPt = canvas.ProjectF(gWorld);
+                        canvas.SetColor(static_cast<char>(255), static_cast<char>(255), static_cast<char>(255), static_cast<char>(30));
+                        canvas.DrawLine(p1, gPt);
 
-                            // Colored shaft
-                            canvas.SetColor(tR, tG, tB, tA);
-                            for (float w = -trajectoryWidth * 0.5f; w <= trajectoryWidth * 0.5f; w += 1.0f) {
-                                canvas.DrawLine(Vector2F{ bScreen.X + normX * w, bScreen.Y + normY * w },
-                                                Vector2F{ eScreen.X + normX * w, eScreen.Y + normY * w });
-                            }
-
-                            // White core
-                            canvas.SetColor(static_cast<char>(255), static_cast<char>(255), static_cast<char>(255), static_cast<char>(240));
-                            canvas.DrawLine(bScreen, eScreen);
-
-                            // Chevron head
-                            float headLen = 14.0f;
-                            float headWing = 8.0f;
-                            Vector2F wingLeft = {
-                                eScreen.X - dir2dX * headLen + normX * headWing,
-                                eScreen.Y - dir2dY * headLen + normY * headWing
-                            };
-                            Vector2F wingRight = {
-                                eScreen.X - dir2dX * headLen - normX * headWing,
-                                eScreen.Y - dir2dY * headLen - normY * headWing
-                            };
-
-                            canvas.SetColor(tR, tG, tB, static_cast<char>(255));
-                            for (float o = -1.5f; o <= 1.5f; o += 1.0f) {
-                                canvas.DrawLine(Vector2F{ eScreen.X + normX * o, eScreen.Y + normY * o }, wingLeft);
-                                canvas.DrawLine(Vector2F{ eScreen.X + normX * o, eScreen.Y + normY * o }, wingRight);
-                            }
-                            canvas.DrawLine(wingLeft, wingRight);
-                        }
+                        canvas.SetColor(tR, tG, tB, static_cast<char>(65));
+                        canvas.DrawLine(Vector2F{ gPt.X - 4.0f, gPt.Y }, Vector2F{ gPt.X + 4.0f, gPt.Y });
                     }
                 }
 
-                // KPH Badge
+                // Dark outline
+                canvas.SetColor(12, 12, 18, static_cast<char>(200 * alphaScale));
+                for (float off = -halfWidth - 1.2f; off <= halfWidth + 1.2f; off += 1.0f) {
+                    canvas.DrawLine(Vector2F{ p1.X, p1.Y + off }, Vector2F{ p2.X, p2.Y + off });
+                }
+
+                // Colored core body
+                canvas.SetColor(tR, tG, tB, static_cast<char>(tA * alphaScale));
+                for (float off = -halfWidth; off <= halfWidth; off += 1.0f) {
+                    canvas.DrawLine(Vector2F{ p1.X, p1.Y + off }, Vector2F{ p2.X, p2.Y + off });
+                }
+
+                // Bright center line
+                canvas.SetColor(static_cast<char>(255), static_cast<char>(255), static_cast<char>(255), static_cast<char>(240 * alphaScale));
+                canvas.DrawLine(p1, p2);
+            }
+
+            // Target ring at the tip of the short preview line
+            const Vector& tipPt = points.back();
+            if (IsInFront(tipPt, 20.0f)) {
+                Vector2F tipScreen = canvas.ProjectF(tipPt);
+                if (IsOnScreen(tipScreen)) {
+                    float camDist = (tipPt - camLoc).magnitude();
+                    float tipRadius = std::clamp((1600.0f / (camDist + 1.0f)) * 4.5f, 3.5f, 9.0f);
+
+                    canvas.SetColor(tR, tG, tB, static_cast<char>(240));
+                    canvas.DrawLine(Vector2F{ tipScreen.X - tipRadius, tipScreen.Y }, Vector2F{ tipScreen.X + tipRadius, tipScreen.Y });
+                    canvas.DrawLine(Vector2F{ tipScreen.X, tipScreen.Y - tipRadius }, Vector2F{ tipScreen.X, tipScreen.Y + tipRadius });
+                }
+            }
+        }
+
+        // KPH Badge anchored to the ball
+        if (IsInFront(activeBallPos, 20.0f)) {
+            Vector2F bScreen = canvas.ProjectF(activeBallPos);
+            if (IsOnScreen(bScreen)) {
                 float badgeScale = 1.15f;
                 std::string kphStr = std::to_string(static_cast<int>(std::round(activeBallKph))) + " KPH";
                 Vector2F txtSz = canvas.GetStringSize(kphStr, badgeScale, badgeScale);
@@ -1531,13 +1535,14 @@ void CustomAimTrainer::RenderSettings() {
 
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "BALL TRAJECTORY LASER");
+    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.2f, 1.0f), "BALL TRAJECTORY LINE");
     ImGui::Separator();
 
-    if (ImGui::Checkbox("Show Ball Trajectory Laser", &showTrajectoryLine)) changed = true;
+    if (ImGui::Checkbox("Show Ball Trajectory Line", &showTrajectoryLine)) changed = true;
     if (showTrajectoryLine) {
-        if (ImGui::SliderFloat("Laser Thickness", &trajectoryWidth, 1.0f, 15.0f, "%.1f px")) changed = true;
-        if (ImGui::ColorEdit4("Laser Color", trajectoryColorRGBA)) changed = true;
+        if (ImGui::SliderFloat("Line Length (Duration)", &shortLineTime, 0.2f, 1.5f, "%.2f s")) changed = true;
+        if (ImGui::SliderFloat("Line Thickness", &trajectoryWidth, 1.0f, 15.0f, "%.1f px")) changed = true;
+        if (ImGui::ColorEdit4("Line Color", trajectoryColorRGBA)) changed = true;
     }
 
     ImGui::Spacing();
